@@ -54,7 +54,6 @@ async function fetchHtml(url, referer = BASE_URL + '/') {
 function findM3u8(text) {
   if (!text) return '';
   const clean = text.replace(/\\\//g, '/');
-  // หา m3u8 ที่มี token หรือ et (優先)
   const pats = [
     /(https?:\/\/[a-z0-9.-]*streaming-api\.xyz\/[^\s"'<>]+\.m3u8(?:\?[^\s"'<>]*)?)/i,
     /(https?:\/\/[^\s"'<>]+\.m3u8(?:\?[^\s"'<>]*)?)/i,
@@ -351,10 +350,8 @@ app.get('/api/stream/:slug', async (req, res) => {
     const pageUrl = `${BASE_URL}/tv/${slug}`;
     const html = await fetchHtml(pageUrl);
 
-    // 1) หา m3u8/mp4 ตรงๆ ใน HTML
     let videoUrl = findM3u8(html);
 
-    // 2) ถ้าไม่เจอ หาจาก iframe
     if (!videoUrl) {
       const iframe = findIframe(html);
       if (iframe) {
@@ -368,7 +365,6 @@ app.get('/api/stream/:slug', async (req, res) => {
       }
     }
 
-    // 3) ถ้าไม่เจอ ลองหาใน <script> ที่มี token/streaming-api
     if (!videoUrl) {
       const m = html.match(/(https?:\/\/[a-z0-9.-]*streaming-api\.xyz\/[^\s"'<>]+)/i);
       if (m) videoUrl = m[1].replace(/\\\//g, '/');
@@ -377,7 +373,7 @@ app.get('/api/stream/:slug', async (req, res) => {
     res.json({
       url: videoUrl,
       referer: pageUrl,
-      error: videoUrl ? undefined : 'ไม่พบลิงก์วิดีโอ ( mungkinติด Cloudflare )',
+      error: videoUrl ? undefined : 'ไม่พบลิงก์วิดีโอ (อาจติด Cloudflare)',
       htmlSample: videoUrl ? undefined : html.slice(0, 2000)
     });
   } catch (e) {
