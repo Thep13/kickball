@@ -37,16 +37,43 @@ async function fetchHtml(url, referer = BASE_URL + '/') {
     'Referer': referer,
     'Cookie': cookieJar
   };
+
+  // 1) cloudscraper
   try {
     const res = await cloudscraper({
       uri: url, method: 'GET', headers, timeout: 30000, resolveWithFullResponse: true
     });
     saveCookies(res.headers && res.headers['set-cookie']);
-    return res.body || res;
-  } catch (e) {
+    const body = res.body || res;
+    if (body && body.includes('tv-card')) return body;
+  } catch (_) {}
+
+  // 2) axios ตรง
+  try {
     const res = await axios.get(url, { headers, timeout: 30000, maxRedirects: 5, validateStatus: () => true });
     saveCookies(res.headers && res.headers['set-cookie']);
+    if (typeof res.data === 'string' && res.data.includes('tv-card')) return res.data;
+  } catch (_) {}
+
+  // 3) fallback CORS proxy
+  const proxies = [
+    'https://api.allorigins.win/raw?url=',
+    'https://corsproxy.io/?'
+  ];
+  for (const p of proxies) {
+    try {
+      const proxied = p + encodeURIComponent(url);
+      const res = await axios.get(proxied, { headers: { 'User-Agent': UA }, timeout: 30000 });
+      if (typeof res.data === 'string' && res.data.includes('tv-card')) return res.data;
+    } catch (_) {}
+  }
+
+  // คืนค่าล่าสุด
+  try {
+    const res = await axios.get(url, { headers, timeout: 30000, validateStatus: () => true });
     return typeof res.data === 'string' ? res.data : JSON.stringify(res.data);
+  } catch (e) {
+    throw new Error('fetchHtml failed: ' + e.message);
   }
 }
 
@@ -337,7 +364,7 @@ app.get('/api/catalog', async (req, res) => {
       channels.push({ slug, name, cat: catText, logo });
     });
 
-    res.json({ channels });
+    res.json({ channels, raw_len: html.length, has_tvcard: html.includes('tv-card') });
   } catch (e) {
     res.json({ channels: [], error: e.message });
   }
@@ -374,7 +401,8 @@ app.get('/api/stream/:slug', async (req, res) => {
       url: videoUrl,
       referer: pageUrl,
       error: videoUrl ? undefined : 'ไม่พบลิงก์วิดีโอ (อาจติด Cloudflare)',
-      htmlSample: videoUrl ? undefined : html.slice(0, 2000)
+      html_len: html.length,
+      htmlSample: videoUrl ? undefined : html.slice(0, 1500)
     });
   } catch (e) {
     res.json({ url: '', error: e.message });
