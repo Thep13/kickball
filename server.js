@@ -29,6 +29,20 @@ function saveCookies(setCookie) {
   cookieJar = Array.from(map.entries()).map(([k, v]) => `${k}=${v}`).join('; ');
 }
 
+// รายการ Proxy ฟรี (เรียงตามที่คาดว่าจะผ่าน Cloudflare ได้)
+const PROXIES = [
+  { name: 'allorigins', url: (u) => 'https://api.allorigins.win/raw?url=' + encodeURIComponent(u) },
+  { name: 'corsproxy.io', url: (u) => 'https://corsproxy.io/?' + encodeURIComponent(u) },
+  { name: 'cors.lol', url: (u) => 'https://api.cors.lol/?url=' + encodeURIComponent(u) },
+  { name: 'thingproxy', url: (u) => 'https://thingproxy.freeboard.io/fetch/' + u },
+  { name: 'cors.eu.org', url: (u) => 'https://cors.eu.org/' + u },
+  { name: 'codetabs', url: (u) => 'https://api.codetabs.com/v1/proxy?quest=' + encodeURIComponent(u) },
+  { name: 'proxy.cors.sh', url: (u) => 'https://proxy.cors.sh/' + u },
+  { name: 'cors-anywhere', url: (u) => 'https://cors-anywhere.herokuapp.com/' + u }
+];
+
+let lastProxyDebug = [];
+
 async function fetchHtml(url, referer = BASE_URL + '/') {
   const headers = {
     'User-Agent': UA,
@@ -38,6 +52,12 @@ async function fetchHtml(url, referer = BASE_URL + '/') {
     'Cookie': cookieJar
   };
 
+  const debug = [];
+  lastProxyDebug = debug;
+
+  // Helper: ตรวจว่า HTML ใช้ได้หรือไม่
+  const isGood = (html) => typeof html === 'string' && (html.includes('tv-card') || html.includes('tv-grid'));
+
   // 1) cloudscraper
   try {
     const res = await cloudscraper({
@@ -45,30 +65,50 @@ async function fetchHtml(url, referer = BASE_URL + '/') {
     });
     saveCookies(res.headers && res.headers['set-cookie']);
     const body = res.body || res;
-    if (body && body.includes('tv-card')) return body;
-  } catch (_) {}
+    if (isGood(body)) {
+      debug.push({ via: 'cloudscraper', ok: true, len: body.length });
+      return body;
+    }
+    debug.push({ via: 'cloudscraper', ok: false, len: String(body).length });
+  } catch (e) {
+    debug.push({ via: 'cloudscraper', ok: false, error: e.message });
+  }
 
   // 2) axios ตรง
   try {
     const res = await axios.get(url, { headers, timeout: 30000, maxRedirects: 5, validateStatus: () => true });
     saveCookies(res.headers && res.headers['set-cookie']);
-    if (typeof res.data === 'string' && res.data.includes('tv-card')) return res.data;
-  } catch (_) {}
-
-  // 3) fallback CORS proxy
-  const proxies = [
-    'https://api.allorigins.win/raw?url=',
-    'https://corsproxy.io/?'
-  ];
-  for (const p of proxies) {
-    try {
-      const proxied = p + encodeURIComponent(url);
-      const res = await axios.get(proxied, { headers: { 'User-Agent': UA }, timeout: 30000 });
-      if (typeof res.data === 'string' && res.data.includes('tv-card')) return res.data;
-    } catch (_) {}
+    if (isGood(res.data)) {
+      debug.push({ via: 'axios-direct', ok: true, len: res.data.length });
+      return res.data;
+    }
+    debug.push({ via: 'axios-direct', ok: false, len: String(res.data).length });
+  } catch (e) {
+    debug.push({ via: 'axios-direct', ok: false, error: e.message });
   }
 
-  // คืนค่าล่าสุด
+  // 3) ลอง Proxy ฟรีทีละตัว
+  for (const p of PROXIES) {
+    try {
+      const proxied = p.url(url);
+      const res = await axios.get(proxied, {
+        headers: { 'User-Agent': UA },
+        timeout: 25000,
+        maxRedirects: 5,
+        validateStatus: () => true
+      });
+      const html = typeof res.data === 'string' ? res.data : JSON.stringify(res.data);
+      if (isGood(html)) {
+        debug.push({ via: p.name, ok: true, len: html.length });
+        return html;
+      }
+      debug.push({ via: p.name, ok: false, status: res.status, len: html.length });
+    } catch (e) {
+      debug.push({ via: p.name, ok: false, error: e.message });
+    }
+  }
+
+  // 4) คืนค่าล่าสุดจาก axios (แม้ไม่ผ่าน)
   try {
     const res = await axios.get(url, { headers, timeout: 30000, validateStatus: () => true });
     return typeof res.data === 'string' ? res.data : JSON.stringify(res.data);
@@ -364,9 +404,9 @@ app.get('/api/catalog', async (req, res) => {
       channels.push({ slug, name, cat: catText, logo });
     });
 
-    res.json({ channels, raw_len: html.length, has_tvcard: html.includes('tv-card') });
+    res.json({ channels, raw_len: html.length, has_tvcard: html.includes('tv-card'), proxy_tried: lastProxyDebug });
   } catch (e) {
-    res.json({ channels: [], error: e.message });
+    res.json({ channels: [], error: e.message, proxy_tried: lastProxyDebug });
   }
 });
 
@@ -402,7 +442,8 @@ app.get('/api/stream/:slug', async (req, res) => {
       referer: pageUrl,
       error: videoUrl ? undefined : 'ไม่พบลิงก์วิดีโอ (อาจติด Cloudflare)',
       html_len: html.length,
-      htmlSample: videoUrl ? undefined : html.slice(0, 1500)
+      proxy_tried: lastProxyDebug,
+      htmlSample: videoUrl ? undefined : html.slice(0, 1200)
     });
   } catch (e) {
     res.json({ url: '', error: e.message });
